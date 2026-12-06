@@ -1,0 +1,68 @@
+name: QA Emulator Smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [23, 30]
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47648356079 --repo achmadgenta-png/G-Tube-TV -n G-Tube-TV-1 -D apk
+          ls -la apk
+          APK=$(ls -S apk/*.apk | head -1)
+          echo "APK_PATH=$GITHUB_WORKSPACE/$APK" >> "$GITHUB_ENV"
+          echo "Using $APK"
+
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: arm64-v8a
+          profile: tv_1080p
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          script: |
+            adb wait-for-device
+            adb shell getprop ro.build.version.sdk
+            adb install -r "$APK_PATH"
+            adb shell pm list packages | grep app.gtube.tv
+            adb shell am start -W -n app.gtube.tv/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity
+            sleep 25
+            adb shell pidof app.gtube.tv > pid.txt || true
+            cat pid.txt
+            adb shell dumpsys activity activities > activities.txt || true
+            grep -i -m 5 -E "ResumedActivity|topResumedActivity|app.gtube" activities.txt || true
+            adb exec-out screencap -p > screenshot.png || true
+            adb logcat -d > logcat.txt || true
+            grep -E "FATAL EXCEPTION|AndroidRuntime|Process: app.gtube.tv" logcat.txt | head -20 || true
+            test -s pid.txt
+            ! grep -q "FATAL EXCEPTION" logcat.txt
+
+      - name: Upload QA results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-api${{ matrix.api-level }}
+          path: |
+            screenshot.png
+            logcat.txt
+            activities.txt
+            pid.txt
+          if-no-files-found: ignore
